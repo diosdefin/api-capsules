@@ -1,0 +1,572 @@
+АРХИТЕКТУРА DJANGO ПРОЕКТА:
+==================================================
+📁 КОРЕНЬ ПРОЕКТА:
+├── manage.py
+├── requirements.txt
+
+📁 КОНФИГУРАЦИЯ:
+├── capsules\/
+│   ├── __init__.py
+│   ├── admin.py
+│   ├── apps.py
+│   ├── models.py
+│   ├── serializers.py
+│   ├── tests.py
+│   ├── urls.py
+│   ├── views.py
+├── config\/
+│   ├── __init__.py
+│   ├── asgi.py
+│   ├── settings.py
+│   ├── urls.py
+│   ├── wsgi.py
+
+📁 ПРИЛОЖЕНИЯ:
+├── capsules\/
+│   ├── admin.py
+│   ├── apps.py
+│   ├── models.py
+│   ├── serializers.py
+│   ├── tests.py
+│   ├── urls.py
+│   ├── views.py
+│   ├── migrations/
+│   │   ├── 0001_initial.py
+│   │   └── __init__.py
+
+============================================================
+
+СОДЕРЖИМОЕ ВАЖНЫХ ФАЙЛОВ:
+============================================================
+
+🚀 ФАЙЛ: capsules\admin.py
+----------------------------------------
+from django.contrib import admin
+from .models import TimeCapsule, CapsuleImage, CapsuleVideo, CapsuleMessage
+
+@admin.register(TimeCapsule)
+class TimeCapsuleAdmin(admin.ModelAdmin):
+    list_display = ['title', 'creator_name', 'created_at', 'open_date', 'status', 'days_until_open']
+    list_filter = ['status', 'created_at', 'open_date']
+    search_fields = ['title', 'description', 'creator_name']
+
+@admin.register(CapsuleImage)
+class CapsuleImageAdmin(admin.ModelAdmin):
+    list_display = ['capsule', 'caption', 'uploaded_at']
+    list_filter = ['uploaded_at']
+
+@admin.register(CapsuleVideo)
+class CapsuleVideoAdmin(admin.ModelAdmin):
+    list_display = ['capsule', 'caption', 'uploaded_at']
+    list_filter = ['uploaded_at']
+
+@admin.register(CapsuleMessage)
+class CapsuleMessageAdmin(admin.ModelAdmin):
+    list_display = ['capsule', 'message_type', 'author', 'created_at']
+    list_filter = ['message_type', 'created_at']
+    search_fields = ['content', 'author']
+
+════════════════════════════════════════════════════════════
+
+🚀 ФАЙЛ: capsules\apps.py
+----------------------------------------
+from django.apps import AppConfig
+
+class CapsulesConfig(AppConfig):
+    default_auto_field = 'django.db.models.BigAutoField'
+    name = 'capsules'
+
+════════════════════════════════════════════════════════════
+
+🚀 ФАЙЛ: capsules\models.py
+----------------------------------------
+from django.db import models
+import os
+import uuid
+from datetime import datetime, timedelta
+
+def capsule_media_path(instance, filename):
+    return f'capsules/{instance.capsule.id}/{filename}'
+
+class TimeCapsule(models.Model):
+    STATUS_CHOICES = [
+        ('active', 'Active'),
+        ('opened', 'Opened'),
+        ('expired', 'Expired'),
+    ]
+    
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    creator_name = models.CharField(max_length=100, default='Anonymous')
+    created_at = models.DateTimeField(auto_now_add=True)
+    open_date = models.DateTimeField()
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='active')
+    
+    @property
+    def days_until_open(self):
+        now = datetime.now().replace(tzinfo=self.open_date.tzinfo)
+        delta = self.open_date - now
+        return max(0, delta.days)
+    
+    @property
+    def is_ready_to_open(self):
+        now = datetime.now().replace(tzinfo=self.open_date.tzinfo)
+        return now >= self.open_date and self.status == 'active'
+    
+    def __str__(self):
+        return f"{self.title} (Opens: {self.open_date.date()})"
+
+class CapsuleImage(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    capsule = models.ForeignKey(TimeCapsule, related_name='images', on_delete=models.CASCADE)
+    image = models.ImageField(upload_to=capsule_media_path)
+    caption = models.CharField(max_length=200, blank=True)
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+    
+    def __str__(self):
+        return f"Image for {self.capsule.title}"
+
+class CapsuleVideo(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    capsule = models.ForeignKey(TimeCapsule, related_name='videos', on_delete=models.CASCADE)
+    video = models.FileField(upload_to=capsule_media_path)
+    caption = models.CharField(max_length=200, blank=True)
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+    
+    def __str__(self):
+        return f"Video for {self.capsule.title}"
+
+class CapsuleMessage(models.Model):
+    MESSAGE_TYPES = [
+        ('memory', 'Memory'),
+        ('wish', 'Wish'),
+        ('prediction', 'Prediction'),
+        ('secret', 'Secret'),
+        ('advice', 'Advice'),
+    ]
+    
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    capsule = models.ForeignKey(TimeCapsule, related_name='messages', on_delete=models.CASCADE)
+    message_type = models.CharField(max_length=20, choices=MESSAGE_TYPES, default='memory')
+    content = models.TextField()
+    author = models.CharField(max_length=100, default='Anonymous')
+    created_at = models.DateTimeField(auto_now_add=True)
+    
+    def __str__(self):
+        return f"{self.message_type} by {self.author}"
+
+════════════════════════════════════════════════════════════
+
+🚀 ФАЙЛ: capsules\serializers.py
+----------------------------------------
+from rest_framework import serializers
+from .models import TimeCapsule, CapsuleImage, CapsuleVideo, CapsuleMessage
+from datetime import datetime, timedelta
+
+class CapsuleImageSerializer(serializers.ModelSerializer):
+    image_url = serializers.SerializerMethodField()
+    capsule = serializers.PrimaryKeyRelatedField(queryset=TimeCapsule.objects.all())  # Добавили выбор капсулы
+    
+    class Meta:
+        model = CapsuleImage
+        fields = ['id', 'capsule', 'image', 'image_url', 'caption', 'uploaded_at']
+        read_only_fields = ['id', 'uploaded_at']
+    
+    def get_image_url(self, obj):
+        if obj.image:
+            return obj.image.url
+        return None
+
+class CapsuleVideoSerializer(serializers.ModelSerializer):
+    video_url = serializers.SerializerMethodField()
+    capsule = serializers.PrimaryKeyRelatedField(queryset=TimeCapsule.objects.all())  # Добавили выбор капсулы
+    
+    class Meta:
+        model = CapsuleVideo
+        fields = ['id', 'capsule', 'video', 'video_url', 'caption', 'uploaded_at']
+        read_only_fields = ['id', 'uploaded_at']
+    
+    def get_video_url(self, obj):
+        if obj.video:
+            return obj.video.url
+        return None
+
+class CapsuleMessageSerializer(serializers.ModelSerializer):
+    capsule = serializers.PrimaryKeyRelatedField(queryset=TimeCapsule.objects.all())  # Добавили выбор капсулы
+    
+    class Meta:
+        model = CapsuleMessage
+        fields = ['id', 'capsule', 'message_type', 'content', 'author', 'created_at']
+        read_only_fields = ['id', 'created_at']
+
+# Остальные сериализаторы без изменений...
+
+
+class CapsuleImageSerializer(serializers.ModelSerializer):
+    image_url = serializers.SerializerMethodField()
+    
+    class Meta:
+        model = CapsuleImage
+        fields = ['id', 'image', 'image_url', 'caption', 'uploaded_at']
+        read_only_fields = ['id', 'uploaded_at']
+    
+    def get_image_url(self, obj):
+        if obj.image:
+            return obj.image.url
+        return None
+
+class CapsuleVideoSerializer(serializers.ModelSerializer):
+    video_url = serializers.SerializerMethodField()
+    
+    class Meta:
+        model = CapsuleVideo
+        fields = ['id', 'video', 'video_url', 'caption', 'uploaded_at']
+        read_only_fields = ['id', 'uploaded_at']
+    
+    def get_video_url(self, obj):
+        if obj.video:
+            return obj.video.url
+        return None
+
+class CapsuleMessageSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CapsuleMessage
+        fields = ['id', 'message_type', 'content', 'author', 'created_at']
+        read_only_fields = ['id', 'created_at']
+
+class TimeCapsuleListSerializer(serializers.ModelSerializer):
+    images_count = serializers.SerializerMethodField()
+    videos_count = serializers.SerializerMethodField()
+    messages_count = serializers.SerializerMethodField()
+    days_until_open = serializers.SerializerMethodField()
+    
+    class Meta:
+        model = TimeCapsule
+        fields = [
+            'id', 'title', 'creator_name', 'created_at', 
+            'open_date', 'status', 'days_until_open',
+            'images_count', 'videos_count', 'messages_count'
+        ]
+    
+    def get_images_count(self, obj):
+        return obj.images.count()
+    
+    def get_videos_count(self, obj):
+        return obj.videos.count()
+    
+    def get_messages_count(self, obj):
+        return obj.messages.count()
+    
+    def get_days_until_open(self, obj):
+        return obj.days_until_open
+
+class TimeCapsuleDetailSerializer(TimeCapsuleListSerializer):
+    images = CapsuleImageSerializer(many=True, read_only=True)
+    videos = CapsuleVideoSerializer(many=True, read_only=True)
+    messages = CapsuleMessageSerializer(many=True, read_only=True)
+    
+    class Meta(TimeCapsuleListSerializer.Meta):
+        fields = TimeCapsuleListSerializer.Meta.fields + [
+            'description', 'images', 'videos', 'messages'
+        ]
+
+class TimeCapsuleCreateSerializer(serializers.ModelSerializer):
+    open_date = serializers.DateTimeField(required=True)
+    
+    class Meta:
+        model = TimeCapsule
+        fields = ['title', 'description', 'creator_name', 'open_date']
+    
+    def validate_open_date(self, value):
+        if value <= datetime.now().replace(tzinfo=value.tzinfo):
+            raise serializers.ValidationError("Open date must be in the future")
+        if value > datetime.now().replace(tzinfo=value.tzinfo) + timedelta(days=3650):  # 10 years max
+            raise serializers.ValidationError("Open date cannot be more than 10 years in the future")
+        return value
+
+════════════════════════════════════════════════════════════
+
+🚀 ФАЙЛ: capsules\urls.py
+----------------------------------------
+from django.urls import path
+from . import views
+
+urlpatterns = [
+    path('capsules/create-with-content/', views.TimeCapsuleCreateWithContent.as_view(), name='create-with-content'),
+    path('capsules/', views.TimeCapsuleListView.as_view(), name='capsule-list'),
+    path('capsules/<uuid:id>/', views.TimeCapsuleDetailView.as_view(), name='capsule-detail'),
+    path('capsules/<uuid:id>/open/', views.OpenCapsuleView.as_view(), name='capsule-open'),
+    path('capsules/scheduled/', views.ScheduledCapsulesView.as_view(), name='scheduled-capsules'),
+    path('', views.api_overview, name='api-overview'),
+]
+
+════════════════════════════════════════════════════════════
+
+🚀 ФАЙЛ: capsules\views.py
+----------------------------------------
+from rest_framework import generics, status
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+from django.utils import timezone
+from .models import TimeCapsule, CapsuleImage, CapsuleVideo, CapsuleMessage
+from .serializers import (
+    TimeCapsuleListSerializer, TimeCapsuleDetailSerializer, 
+    TimeCapsuleCreateSerializer
+)
+
+# Главный endpoint для создания капсулы СРАЗУ со всем контентом
+class TimeCapsuleCreateWithContent(generics.ListCreateAPIView):  # ИЗМЕНИЛ НА ListCreateAPIView
+    queryset = TimeCapsule.objects.all()
+    serializer_class = TimeCapsuleCreateSerializer
+    
+    def get(self, request, *args, **kwargs):
+        # Для GET запроса показываем пустую форму
+        return Response({
+            "message": "Use this form to create a capsule with all content",
+            "instructions": "Fill the form below and click POST"
+        })
+    
+    def create(self, request, *args, **kwargs):
+        # Создаем капсулу
+        capsule_serializer = self.get_serializer(data=request.data)
+        if capsule_serializer.is_valid():
+            capsule = capsule_serializer.save()
+            
+            # Добавляем изображения
+            if 'images' in request.FILES:
+                for image in request.FILES.getlist('images'):
+                    CapsuleImage.objects.create(
+                        capsule=capsule,
+                        image=image,
+                        caption=request.data.get('image_caption', '')
+                    )
+            
+            # Добавляем видео
+            if 'videos' in request.FILES:
+                for video in request.FILES.getlist('videos'):
+                    CapsuleVideo.objects.create(
+                        capsule=capsule,
+                        video=video,
+                        caption=request.data.get('video_caption', '')
+                    )
+            
+            # Добавляем сообщения
+            messages = request.data.get('messages', [])
+            if messages:
+                if isinstance(messages, str):
+                    messages = [messages]
+                
+                for message in messages:
+                    CapsuleMessage.objects.create(
+                        capsule=capsule,
+                        message_type=request.data.get('message_type', 'memory'),
+                        content=message,
+                        author=request.data.get('author', 'Anonymous')
+                    )
+            
+            return Response(
+                {
+                    "success": "Capsule created with all content",
+                    "capsule_id": str(capsule.id),
+                    "view_capsule": f"http://localhost:8000/api/capsules/{capsule.id}/"
+                },
+                status=status.HTTP_201_CREATED
+            )
+        return Response(capsule_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+class TimeCapsuleListView(generics.ListAPIView):
+    queryset = TimeCapsule.objects.all().order_by('-created_at')
+    serializer_class = TimeCapsuleListSerializer
+
+class TimeCapsuleDetailView(generics.RetrieveAPIView):
+    queryset = TimeCapsule.objects.all()
+    serializer_class = TimeCapsuleDetailSerializer
+    lookup_field = 'id'
+
+class OpenCapsuleView(generics.RetrieveAPIView):
+    queryset = TimeCapsule.objects.all()
+    serializer_class = TimeCapsuleDetailSerializer
+    lookup_field = 'id'
+    
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        
+        if not instance.is_ready_to_open:
+            return Response(
+                {"error": f"This capsule is not ready to open yet. {instance.days_until_open} days remaining."},
+                status=status.HTTP_423_LOCKED
+            )
+        
+        if instance.status == 'active':
+            instance.status = 'opened'
+            instance.save()
+        
+        serializer = self.get_serializer(instance)
+        return Response(serializer.data)
+
+class ScheduledCapsulesView(generics.ListAPIView):
+    serializer_class = TimeCapsuleListSerializer
+    
+    def get_queryset(self):
+        return TimeCapsule.objects.filter(
+            open_date__lte=timezone.now(),
+            status='active'
+        ).order_by('open_date')
+
+@api_view(['GET'])
+def api_overview(request):
+    endpoints = {
+        'message': 'Digital Memory Capsule API',
+        'endpoints': {
+            'Create Capsule WITH CONTENT': 'GET/POST /api/capsules/create-with-content/',
+            'List Capsules': 'GET /api/capsules/',
+            'Capsule Details': 'GET /api/capsules/<uuid:id>/',
+            'Open Capsule': 'GET /api/capsules/<uuid:id>/open/',
+            'Ready to Open Capsules': 'GET /api/capsules/scheduled/',
+        },
+        'instructions': 'Go to /api/capsules/create-with-content/ to create capsule with photos, videos and text'
+    }
+    return Response(endpoints)
+
+════════════════════════════════════════════════════════════
+
+🚀 ФАЙЛ: config\settings.py
+----------------------------------------
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+SECRET_KEY = 'django-insecure-xftnqw!g38ub=qo5^%rm#n9%zi1)ieio790s76zecm47g=u0ux'
+
+DEBUG = True
+
+ALLOWED_HOSTS = ['*']
+
+INSTALLED_APPS = [
+    'django.contrib.admin',
+    'django.contrib.auth',
+    'django.contrib.contenttypes',
+    'django.contrib.sessions',
+    'django.contrib.messages',
+    'django.contrib.staticfiles',
+    'rest_framework',
+    'corsheaders',
+    'capsules',
+]
+
+MIDDLEWARE = [
+    'corsheaders.middleware.CorsMiddleware',
+    'django.middleware.security.SecurityMiddleware',
+    'django.contrib.sessions.middleware.SessionMiddleware',
+    'django.middleware.common.CommonMiddleware',
+    'django.middleware.csrf.CsrfViewMiddleware',
+    'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'django.contrib.messages.middleware.MessageMiddleware',
+    'django.middleware.clickjacking.XFrameOptionsMiddleware',
+]
+
+ROOT_URLCONF = 'config.urls'
+
+TEMPLATES = [
+    {
+        'BACKEND': 'django.template.backends.django.DjangoTemplates',
+        'DIRS': [],
+        'APP_DIRS': True,
+        'OPTIONS': {
+            'context_processors': [
+                'django.template.context_processors.debug',
+                'django.template.context_processors.request',
+                'django.template.context_processors.media',
+                'django.contrib.auth.context_processors.auth',
+                'django.contrib.messages.context_processors.messages',
+            ],
+        },
+    },
+]
+
+WSGI_APPLICATION = 'config.wsgi.application'
+
+DATABASES = {
+    'default': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': BASE_DIR / 'db.sqlite3',
+    }
+}
+
+LANGUAGE_CODE = 'en-us'
+TIME_ZONE = 'UTC'
+USE_I18N = True
+USE_TZ = True
+
+STATIC_URL = '/static/'
+MEDIA_URL = '/media/'
+MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
+
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+REST_FRAMEWORK = {
+    'DEFAULT_PERMISSION_CLASSES': [
+        'rest_framework.permissions.AllowAny',
+    ],
+    'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
+    'PAGE_SIZE': 20,
+    'DEFAULT_PARSER_CLASSES': [
+        'rest_framework.parsers.JSONParser',
+        'rest_framework.parsers.MultiPartParser',
+        'rest_framework.parsers.FormParser',
+    ],
+}
+
+CORS_ALLOW_ALL_ORIGINS = True
+
+════════════════════════════════════════════════════════════
+
+🚀 ФАЙЛ: config\urls.py
+----------------------------------------
+from django.contrib import admin
+from django.urls import path, include
+from django.conf import settings
+from django.conf.urls.static import static
+
+urlpatterns = [
+    path('admin/', admin.site.urls),
+    path('api/', include('capsules.urls')),
+] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+
+════════════════════════════════════════════════════════════
+
+🚀 ФАЙЛ: manage.py
+----------------------------------------
+#!/usr/bin/env python
+"""Django's command-line utility for administrative tasks."""
+import os
+import sys
+
+
+def main():
+    """Run administrative tasks."""
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
+    try:
+        from django.core.management import execute_from_command_line
+    except ImportError as exc:
+        raise ImportError(
+            "Couldn't import Django. Are you sure it's installed and "
+            "available on your PYTHONPATH environment variable? Did you "
+            "forget to activate a virtual environment?"
+        ) from exc
+    execute_from_command_line(sys.argv)
+
+
+if __name__ == '__main__':
+    main()
+
+════════════════════════════════════════════════════════════
+
+📊 СТАТИСТИКА:
+------------------------------
+• Обработано файлов: 9
+• Всего найдено Django файлов: 10
+• Обнаружено приложений: 1
+• Приложения: capsules\
